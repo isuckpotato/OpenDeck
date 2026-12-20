@@ -395,6 +395,57 @@ pub async fn deactivate_plugin(app: &AppHandle, uuid: &str) -> Result<(), anyhow
 	}
 }
 
+/// On Windows, webview plugins stop receiving events after the computer resumes from sleep,
+/// so they miss systemDidWakeUp and key presses until they are reloaded.
+#[cfg(windows)]
+pub async fn reload_webview_plugins() {
+	use std::time::Duration;
+
+	let uuids = {
+		let instances = INSTANCES.lock().await;
+		instances
+			.iter()
+			.filter(|(_, instance)| matches!(instance, PluginInstance::Webview))
+			.map(|(uuid, _)| uuid.clone())
+			.collect::<Vec<_>>()
+	};
+
+	let app = APP_HANDLE.get().unwrap();
+	for uuid in uuids {
+		log::info!("Reloading webview plugin {uuid} after system resume");
+		let label = uuid.replace('.', "_");
+
+		for attempt in 1..=3 {
+			if let Err(error) = deactivate_plugin(app, &uuid).await {
+				log::warn!("Failed to deactivate webview plugin {uuid} after system resume: {error:#}");
+			}
+
+			// After resume, closing the old window can take longer than usual,
+			// and its replacement cannot be created under the same label until it is gone
+			for _ in 0..50 {
+				if app.get_webview_window(&label).is_none() {
+					break;
+				}
+				tokio::time::sleep(Duration::from_millis(100)).await;
+			}
+
+			crate::events::frontend::plugins::reload_plugin(app.clone(), uuid.clone()).await;
+
+			for _ in 0..100 {
+				if crate::events::registered_plugins().await.contains(&uuid) {
+					break;
+				}
+				tokio::time::sleep(Duration::from_millis(100)).await;
+			}
+			if crate::events::registered_plugins().await.contains(&uuid) {
+				break;
+			}
+
+			log::error!("Webview plugin {uuid} did not register after system resume (attempt {attempt} of 3)");
+		}
+	}
+}
+
 #[cfg(windows)]
 pub async fn deactivate_plugins() {
 	let uuids = {

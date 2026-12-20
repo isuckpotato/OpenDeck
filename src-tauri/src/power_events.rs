@@ -34,6 +34,11 @@ pub fn init_power_events() {
 							log::error!("Failed to send the systemDidWakeUp event: {error}");
 						}
 					});
+					#[cfg(windows)]
+					tauri::async_runtime::spawn(async {
+						tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+						crate::plugins::reload_webview_plugins().await;
+					});
 				}
 				PowerState::Suspend | PowerState::Shutdown | PowerState::Unknown => {}
 			}
